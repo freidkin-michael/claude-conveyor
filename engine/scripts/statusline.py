@@ -59,6 +59,20 @@ def progress(f, typ):
     return int(100 * (sum(w[:n]) + part * w[n]) / sum(w)), el, w[n]
 
 
+def suite(f):
+    """how far the running tests are: the last [ NN%] of the newest test log of this commit ('' = the runner prints none)"""
+    for stage, name in (("compiled", "full suite"), ("source", "fast tests")):
+        try:
+            with open(f"{ORCH}/tasks/{f['id']}.test-{str(f.get('sha') or '')[:7]}.{stage}.log", "rb") as fh:
+                fh.seek(0, 2); fh.seek(max(0, fh.tell() - 20000))
+                m = re.findall(rb"\[ *(\d{1,3})%\]", fh.read())
+        except OSError:
+            continue
+        if m:
+            return f"{name} {int(m[-1])}%"
+    return ""
+
+
 def costs():
     n = {}
     try:
@@ -130,7 +144,9 @@ def board(width=120, most=8):
         elif el is not None:
             bits.append(f"{dur(el)} of ~{dur(t)}")
             live = read(f"{ORCH}/tasks/{i}.live.json", {}) or {}
-            if st != "check" and not live.get("done"):
+            if st == "check":
+                bits.append(suite(f))
+            elif not live.get("done"):
                 bits.append(f"{live.get('model', '')}, step {live.get('turns', 0)}" + (f": {live['last']}" if live.get("last") else ""))
         elif st == "wait":
             bits.append("waits for " + ", ".join(str(w.get("dep")) for w in f.get("waits") or [] if isinstance(w, dict)))

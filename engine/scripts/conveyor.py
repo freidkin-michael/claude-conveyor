@@ -72,6 +72,7 @@ POLISH_PASS = cfg.get("POLISH_PASS", "0") == "1"   # 0: nits are fixed together 
 DESIGN_FOR = cfg.get("DESIGN_FOR", "med high").split()                 # risks that get a design stage ("Design: yes|skip" wins)
 DESIGN_REVIEW_FOR = cfg.get("DESIGN_REVIEW_FOR", "med high").split()   # risks whose design is reviewed
 TASK_BUDGET = float(cfg.get("TASK_BUDGET_USD") or 0)   # 0 = none
+TEST_SLOW_MIN = int(cfg.get("TEST_SLOW_MIN", "10"))    # a test stage longer than this is named in the journal and the ready file
 STUCK_MIN = int(cfg.get("STUCK_MIN", "60"))            # nothing runs for a task for so long: the human hears of it
 NOTIFY_REPEAT_H = float(cfg.get("NOTIFY_REPEAT_H", "6"))
 TERMINAL = ("ready", "escalated", "hold", "done", "cancelled")   # stages the loop does not step
@@ -1825,6 +1826,10 @@ def excused(t):
         s += f"quarantined (non-blocking, tasks/quarantine.json): {t['quarantined']}\n"
     if t.get("baseline_red"):
         s += f"red on the base {str(t.get('baseline_base'))[:12]} too (not this task): {t['baseline_red']}\n"
+    slow = {k: v for k, v in (t.get("stage_seconds") or {}).items() if v > TEST_SLOW_MIN * 60}
+    if slow:
+        s += "slow tests: " + ", ".join(f"{'full suite' if k == 'compiled' else 'fast stage'} {v // 60} min" for k, v in slow.items()) \
+             + f" (TEST_SLOW_MIN={TEST_SLOW_MIN}; the test log names the slowest)\n"
     return s
 
 

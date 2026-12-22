@@ -247,6 +247,16 @@ class Belt(unittest.TestCase):
         self.assertIn("$   2.00", self.cv("cost").stdout)
         self.cv("resume", "T-13"); self.assertEqual(self.wait("T-13", ("ready",)), "ready")
 
+    def test_the_status_line_shows_how_far_the_tests_are(self):
+        q = self.o + "/tasks/T-7."
+        json.dump({"id": "T-7", "stage": "check", "sha": "abc1234", "jobs": {"test": "running"}, "t0": {"test": time.time() - 60}}, open(q + "flow.json", "w"))
+        show = lambda: subprocess.run(["python3", self.o + "/scripts/statusline.py", "--board"], env=dict(self.env, COLUMNS="200"), capture_output=True, text=True).stdout
+        self.assertNotIn("%]", show()); self.assertNotIn("suite", show())
+        open(q + "test-abc1234.source.log", "w").write("... [ 40%]\n.. [100%]\n"); open(q + "test-abc1234.compiled.log", "w").close()
+        self.assertIn("fast tests 100%", show())
+        open(q + "test-abc1234.compiled.log", "w").write(".... [  3%]\n.... [ 76%]\n..")
+        self.assertIn("full suite 76%", show())
+
     def test_status_line(self):
         sl = lambda *a, i="": subprocess.run(["python3", self.o + "/scripts/statusline.py", *a], env=dict(self.env, CLAUDE_CONFIG_DIR=self.t + "/cc", COLUMNS="200"),
                                              input=i, capture_output=True, text=True)
