@@ -1,0 +1,8 @@
+{
+  "name": "freidkin",
+  "owner": { "name": "Michael Freidkin" },
+  "description": "Personal Claude Code plugins",
+  "plugins": [
+    { "name": "conveyor", "source": "./", "description": "Task conveyor: design, code, tests, one review" }
+  ]
+}

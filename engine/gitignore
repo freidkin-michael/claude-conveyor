@@ -1,0 +1,10 @@
+/wt/
+/review/
+/mirror/
+/mirror.*
+/journal.md
+/test.lock.*
+/compiled.lock
+/tasks/*
+!/tasks/TEMPLATE.md
+__pycache__/

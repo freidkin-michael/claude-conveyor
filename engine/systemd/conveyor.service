@@ -1,0 +1,20 @@
+# Installed by `belt start`, removed by `belt stop`.
+[Unit]
+Description=Conveyor daemon (@ORCH_DIR@)
+StartLimitIntervalSec=0
+[Service]
+Type=notify
+NotifyAccess=main
+WorkingDirectory=@ORCH_DIR@
+ExecStart=/usr/bin/python3 @ORCH_DIR@/scripts/conveyor.py run
+StandardOutput=append:@ORCH_DIR@/tasks/conveyor.daemon.log
+StandardError=inherit
+Restart=always
+RestartSec=10
+# the loop beats every few seconds; its longest single step is about 10 minutes
+WatchdogSec=1200
+# the roles outlive a restart of the daemon, which takes them over
+KillMode=process
+Nice=10
+[Install]
+WantedBy=default.target

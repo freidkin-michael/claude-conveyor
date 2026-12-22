@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# usage: belt setup <dir> <live repo> [name] | use <dir> | dir | update | version
+#        belt lint|add|status|cost|landable|resume|refix|retry|reparse|cancel|pools|quarantine ...   (scripts/conveyor.py)
+#        belt board | statusline --install|--remove
+#        belt start | stop | pid | wait | test | rebase <ID> | land <ID>
+# The conveyor dir: $CONVEYOR_DIR, else the one named by `belt use` (~/.config/claude-conveyor/dir).
+set -euo pipefail
+root="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+conf="${XDG_CONFIG_HOME:-$HOME/.config}/claude-conveyor/dir"
+c="${1:-}"; shift || true
+case "$c" in
+  setup) exec bash "$root/setup.sh" "$@" ;;
+  use) d="$(cd "${1:?dir}" && pwd -P)"; [ -f "$d/scripts/conveyor.py" ] || { echo "$d is not a conveyor dir" >&2; exit 1; }
+       mkdir -p "$(dirname "$conf")"; echo "$d" > "$conf"; echo "belt: $d"; exit 0 ;;
+  ""|help|-h|--help) sed -n '2,6p' "$0" | cut -c3-; exit 0 ;;
+esac
+d="${CONVEYOR_DIR:-$(cat "$conf" 2>/dev/null || true)}"
+[ -n "$d" ] && [ -f "$d/scripts/conveyor.py" ] || { echo "no conveyor dir: belt setup <dir> <live repo>, then belt use <dir>" >&2; exit 1; }
+export CONVEYOR_ORCH="$d"
+case "$c" in
+  dir) echo "$d" ;;
+  version) echo "plugin $(sed -nE 's/.*"version": *"([^"]+)".*/\1/p' "$root/.claude-plugin/plugin.json"), engine $(cat "$d/.engine-version" 2>/dev/null || echo '?') in $d" ;;
+  update) exec bash "$root/setup.sh" --update "$d" ;;
+  start|stop|pid) exec bash "$d/scripts/daemon.sh" "$c" ;;
+  board) exec python3 "$d/scripts/statusline.py" --board ;;
+  statusline) exec python3 "$d/scripts/statusline.py" "$@" ;;
+  wait) exec bash "$d/scripts/wait_event.sh" "$@" ;;
+  test) exec python3 "$d/tests/test_belt.py" "$@" ;;
+  rebase) exec bash "$d/scripts/rebase_task.sh" "$@" ;;
+  land) exec bash "$d/scripts/ff.sh" "$@" ;;
+  lint|add|status|cost|landable|resume|refix|retry|reparse|cancel|pools|quarantine) exec python3 "$d/scripts/conveyor.py" "$c" "$@" ;;
+  *) echo "unknown command: $c (belt help)" >&2; exit 2 ;;
+esac
