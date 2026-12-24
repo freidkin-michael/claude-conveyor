@@ -247,6 +247,17 @@ class Belt(unittest.TestCase):
         self.assertIn("$   2.00", self.cv("cost").stdout)
         self.cv("resume", "T-13"); self.assertEqual(self.wait("T-13", ("ready",)), "ready")
 
+    def test_the_hours_of_a_usage_limit_are_not_a_stuck_task(self):
+        with open(self.o + "/config.env", "a") as f:
+            f.write("STUCK_MIN=60\n")
+        code = "import sys; sys.argv=['x']; sys.path.insert(0, sys.argv.pop() and %r); import conveyor as c, json, time\n" \
+               "said = []; c.notify = lambda i, k, t: said.append(k)\n" \
+               "fl = {'id': 'T-8', 'stage': 'design', 'jobs': {'design': 'pending'}, 'since': time.time() - 4 * 3600}\n" \
+               "c.watch(dict(fl)); a = len(said)\n" \
+               "json.dump({'until': time.time() - 60}, open(c.LIMIT_FILE, 'w')); c.watch(dict(fl)); print('SAID', a, len(said) - a)" % (self.o + "/scripts")
+        r = subprocess.run(["python3", "-c", code], env=dict(self.env, CONVEYOR_ORCH=self.o), capture_output=True, text=True, cwd=self.o)
+        self.assertIn("SAID 1 0", r.stdout, r.stderr[-600:])
+
     def test_the_status_line_shows_how_far_the_tests_are(self):
         q = self.o + "/tasks/T-7."
         json.dump({"id": "T-7", "stage": "check", "sha": "abc1234", "jobs": {"test": "running"}, "t0": {"test": time.time() - 60}}, open(q + "flow.json", "w"))

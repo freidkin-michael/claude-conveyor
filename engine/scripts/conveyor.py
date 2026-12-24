@@ -259,7 +259,11 @@ def watch(fl):
         last = json.load(open(NOTIFY_FILE)).get(i, 0)
     except (OSError, ValueError):
         last = 0
-    idle = (time.time() - (fl.get("since") or time.time())) / 60
+    try:   # the hours of a usage limit are nobody's silence
+        over = float(json.load(open(LIMIT_FILE)).get("until") or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        over = 0
+    idle = (time.time() - max(fl.get("since") or time.time(), over if over <= time.time() else 0)) / 60
     if time.time() - last < NOTIFY_REPEAT_H * 3600:
         return
     if st in ("escalated", "hold"):
@@ -2687,7 +2691,8 @@ def cli(cmd):
         nodesign = "--no-design" in sys.argv or field(sys.argv[2], "Design").lower().startswith("skip")
         return add(sys.argv[2], "--adopt" in sys.argv, nodesign, "--allow-history" in sys.argv)
     if cmd in ("resume", "refix"):   # the human decided: a fresh budget and fresh recoveries
-        fl = load(sys.argv[2]); fl["budget_from"] = task_cost(sys.argv[2]); fl.pop("auto", None); save(fl)
+        fl = load(sys.argv[2]); fl["budget_from"] = task_cost(sys.argv[2]); fl.pop("auto", None)
+        fl.pop("open_design_blocking", None); save(fl)   # a design written after the decision is a new one: nothing in it is a repeat
     if cmd == "resume":  # after a human decision: continue a held/escalated task from its stage
         i = sys.argv[2]
         fl = load(i)

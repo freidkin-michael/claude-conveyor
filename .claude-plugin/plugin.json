@@ -1,7 +1,7 @@
 {
   "name": "conveyor",
   "displayName": "Conveyor",
-  "version": "1.1.2",
+  "version": "1.1.4",
   "description": "Moves coding tasks through design, code, tests and one review with headless Claude roles; lands only the approved commit, on your word",
   "author": { "name": "Michael Freidkin" },
   "repository": "https://github.com/freidkin-michael/claude-conveyor",
