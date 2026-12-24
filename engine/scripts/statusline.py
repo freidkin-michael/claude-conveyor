@@ -1,20 +1,19 @@
 #!/usr/bin/env python3
-"""The belt in Claude Code's status line: every stage, the tasks on it, and the progress of each task.
+"""The belt in Claude Code's status line: every stage, the tasks on it with their progress, what waits for you, the queue, pools, models.
 usage: statusline.py               print it (stdin: Claude Code's JSON, passed on to the status line that was there before)
        statusline.py --board       print it once, plain use in a terminal (belt board)
        statusline.py --install     put it into settings.json of Claude Code; the earlier status line stays above it
        statusline.py --remove      put the earlier one back
-Reads files of tasks/ only."""
-import glob, json, os, re, shutil, subprocess, sys, time
+STATUS_HEAD=own in config.env: the first line is folder, usage limits, model and context instead of the earlier status line.
+Reads files of tasks/, models.conf and config.env only."""
+import functools, glob, json, os, re, shutil, subprocess, sys, time
 
 ORCH = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-STAGES = (("wait", "waiting"), ("design", "plan"), ("design_review", "plan review"), ("exec", "code"), ("docrev", "docs"),
-          ("check", "tests"), ("final", "review"), ("ready", "ready"), ("stop", "needs you"))
 JOB = {"design": "design", "design_review": "design_review", "exec": "exec", "docrev": "docrev", "check": "test", "final": "final"}
 TYPICAL = {"design": 180, "design_review": 120, "exec": 900, "docrev": 60, "test": 600, "final": 120}   # until there is history
 SETTINGS = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "settings.json")
 PREV = ORCH + "/tasks/statusline.prev.json"
-C = {"dim": "2", "ok": "32", "bad": "1;31", "run": "36", "b": "1"}
+C = {"dim": "2", "bad": "1;31", "run": "1;36", "b": "1", "go": "1;32", "you": "1;33"}
 
 
 def col(k, s):
@@ -106,6 +105,137 @@ def daemon():
         return ""
 
 
+def bar(pc):
+    n = max(0, min(10, int(pc / 10)))
+    return "[" + "#" * n + "-" * (10 - n) + f"] {pc:.0f}%"
+
+
+def meta(i, key):
+    """a field of the task file, '' = none"""
+    try:
+        with open(f"{ORCH}/tasks/{i}.md") as fh:
+            return next((l.split(":", 1)[1].strip() for l in fh if l.lower().startswith(f"- {key.lower()}:")), "")
+    except OSError:
+        return ""
+
+
+def setting(key, d=""):
+    try:
+        with open(ORCH + "/config.env") as fh:
+            v = [l.split("=", 1)[1].split(" #")[0].strip().strip("'\"") for l in fh if l.startswith(key + "=")]
+        return v[-1] if v else d
+    except OSError:
+        return d
+
+
+def tag(i):
+    """T-4![repo]: the task, ! = high risk, its repo when it names one"""
+    r = meta(i, "Repo").split(" ")[0]
+    return i + ("!" if meta(i, "Risk").lower().startswith("high") else "") + (f"[{r}]" if r else "")
+
+
+def ago(t):
+    return "" if not t else dur(max(0, time.time() - t))
+
+
+def gate(f, t0):
+    """the executor's own test run: (percent or None, words, seconds since its log changed); None when none ran in this round"""
+    logs = [(os.path.getmtime(p), p) for p in glob.glob(f"{ORCH}/tasks/{f['id']}.selfgate-*.tests.log")]
+    if not logs or max(logs)[0] < t0:
+        return None
+    at, p = max(logs)
+    with open(p, "rb") as fh:
+        fh.seek(0, 2); fh.seek(max(0, fh.tell() - 20000)); m = re.findall(rb"\[ *(\d{1,3})%\]", fh.read())
+    return (int(m[-1]), "self-gate tests", at) if m else (None, "self-gate: no test output yet", at)
+
+
+def running(f, typ, usd):
+    """one task at work: its id, time, the bar of its stage, what it does now"""
+    i, st = f["id"], f["stage"]
+    _all, el, t = progress(f, typ)
+    if el is None:
+        nb = f.get("not_before", 0) - time.time()
+        return tag(i) + " " + col("dim", f"retry in {dur(nb)}" if nb > 0 else f"queued {ago(f.get('since'))}")
+    live = read(f"{ORCH}/tasks/{i}.live.json", {}) or {}
+    t0, pc, what, log = time.time() - el, min(95, 100 * el / t) if t else 0, "", live.get("at")
+    if st == "check":
+        what = suite(f); m = re.search(r"(\d+)%$", what); pc = int(m[1]) if m else pc
+        what = re.sub(r" \d+%$", "", what) or "no test output yet"
+        logs = [os.path.getmtime(p) for p in glob.glob(f"{ORCH}/tasks/{i}.test-*.log")]; log = max(logs) if logs else None
+    elif st in ("exec", "docrev"):
+        g = gate(f, t0)
+        if g and not live.get("done"):
+            what, log = g[1], max(g[2], log or 0); pc = pc if g[0] is None else g[0]
+    if not what:
+        what = {"design": "writes the plan", "design_review": "checks the plan", "exec": "writes the code", "docrev": "checks the docs", "final": "reviews"}.get(st, st)
+    if el > t:
+        what += f", longer than the usual {dur(t)}"
+    rounds = sum(1 for x in f.get("timers") or [] if x.get("job") == "exec") + (st == "exec")
+    bits = [f"log {ago(log)} ago" if log else "", f"pass {rounds}" if rounds > 1 else "", f"${usd[i]:.2f}" if usd.get(i) else ""]
+    if st != "check" and not live.get("done"):
+        bits.append(f"{live.get('model', '')} turn {live.get('turns', 0)}" + (f": {live['last']}" if live.get("last") else ""))
+    return f"{tag(i)} {dur(el)} " + col("go", f"{bar(pc)} {what}") + " " + col("dim", " ".join(b for b in bits if b))
+
+
+def head(data):
+    """folder, usage limits, model and context, from Claude Code's JSON; '' = nothing known"""
+    try:
+        d = json.loads(data)
+    except ValueError:
+        return ""
+    get = lambda *k: functools.reduce(lambda a, x: a.get(x) if isinstance(a, dict) else None, k, d)
+    cwd, home = get("workspace", "current_dir") or get("cwd") or "", os.path.expanduser("~")
+    bits = ["~" + cwd[len(home):] if cwd == home or cwd.startswith(home + "/") else cwd]
+    for name, k in (("5h", "five_hour"), ("7d", "seven_day")):
+        v = get("rate_limits", k, "used_percentage")
+        bits.append(f"{name} {bar(v)}" if isinstance(v, (int, float)) else "")
+    bits.append(get("model", "display_name") or "")
+    v = get("context_window", "used_percentage")
+    bits.append(f"ctx {bar(v)}" if isinstance(v, (int, float)) else "")
+    return " | ".join(b for b in bits if b)
+
+
+def models():
+    """the rows of models.conf in one line"""
+    short = {"designer": "design", "design_reviewer": "d-rev", "executor": "exec", "executor_strong": "exec+", "executor_polish": "polish",
+             "reviewer_interim": "rev", "reviewer_final": "rev-f", "docs_reviewer": "docs"}
+    cut = {"sonnet": "son", "medium": "med", "fable": "fab", "haiku": "hai"}
+    rows, off, instead = {}, set(), {}
+    try:
+        with open(ORCH + "/models.conf") as fh:
+            conf = [w for w in (l.split("#")[0].split() for l in fh) if w]
+    except OSError:
+        return ""
+    for w in conf:
+        if w[0] == "unavailable":
+            off.update(w[1:])
+        elif w[0] == "fallback" and len(w) > 2:
+            instead[w[1]] = w[2]
+    for w in conf:
+        if len(w) >= 3 and w[0] in short:
+            m = instead.get(w[2], w[2]) if w[2] in off else w[2]
+            rows.setdefault(w[0], []).append((w[1], "/".join(cut.get(x, x) for x in [m, *w[3:4]])))
+    out = []
+    for r, v in rows.items():
+        base = next((m for k, m in v if k == "*"), v[0][1]); more = [f"{k}:{m}" for k, m in v if k != "*" and m != base]
+        out.append(f"{short[r]} {base}" + (f"({' '.join(more)})" if more else ""))
+    return " ".join(out)
+
+
+ROWS = (("DESIGN", ("design", "design_review"), "design"), ("EXEC", ("exec", "docrev"), "exec"), ("TEST", ("check",), "test"), ("REVIEW", ("final",), "review"))
+
+
+def fit(s, width):
+    """at most `width` visible characters; the colours do not count"""
+    out, n = "", 0
+    for part in re.split(r"(\033\[[0-9;]*m)", s):
+        if part.startswith("\033["):
+            out += part
+        else:
+            out += part[:max(0, width - n)]; n += len(part)
+    return out
+
+
 def board(width=120, most=8):
     every = [f for f in (read(p) for p in glob.glob(ORCH + "/tasks/*.flow.json")) if isinstance(f, dict) and f.get("stage")]
     key = lambda f: int(re.sub(r"\D", "", f["id"]) or 0)
@@ -113,58 +243,55 @@ def board(width=120, most=8):
     bad = daemon()
     if bad and not act:
         return []
-    typ, usd, on = typical(every), costs(), {}
-    for f in act:
-        on.setdefault("stop" if f["stage"] in ("escalated", "hold") else f["stage"], []).append(f)
-    cells = []
-    for k, name in STAGES:
-        t = on.get(k, [])
-        if k == "docrev" and not t:
-            continue
-        ids = ",".join(f["id"] for f in t[:4]) + (f"+{len(t) - 4}" if len(t) > 4 else "")
-        cells.append(col("bad" if k == "stop" else "ok" if k == "ready" else "run", f"{name} {ids}") if t else col("dim", f"{name} 0"))
-    out = [col("bad", f"belt {bad}") + " " + " › ".join(cells) if bad else col("b", "belt ") + " › ".join(cells)]
+    typ, usd = typical(every), costs()
+    is_run = lambda f: "running" in (f.get("jobs") or {}).values() and f["stage"] in JOB
+    top = col("b", time.strftime("%H:%M")) + "  load "
+    load, cpus = os.getloadavg()[0], os.cpu_count() or 1
+    top += col("go" if load < cpus else "bad", f"{load:.1f}/{cpus}")
+    try:
+        with open("/proc/pressure/io") as fh:
+            top += "  io " + re.search(r"avg10=([\d.]+)", fh.read())[1] + "%"
+    except (OSError, TypeError):
+        pass
+    out = [top + f"  tasks running {sum(map(is_run, act))}" + ("  " + col("bad", f"belt {bad}") if bad else "")]
     lim = read(ORCH + "/tasks/limit.json", {}) or {}
     if lim.get("until", 0) > time.time():
-        out.append(col("bad", f"  usage limit: roles wait until {time.strftime('%H:%M', time.localtime(lim['until']))}"))
-    order = {"stop": 0, "ready": 2}
-    name = dict(STAGES)
-    rows = sorted(act, key=lambda f: (order.get("stop" if f["stage"] in ("escalated", "hold") else f["stage"], 1), key(f)))
-    for f in rows[:most]:
-        i, st = f["id"], "stop" if f["stage"] in ("escalated", "hold") else f["stage"]
-        pc, el, t = progress(f, typ)
-        n = pc // 10
-        bits = []
-        if st == "stop":
+        out.append(col("bad", f"USAGE LIMIT  roles wait until {time.strftime('%H:%M', time.localtime(lim['until']))}"))
+    for name, stages, _pool in ROWS:
+        t = [f for f in act if f["stage"] in stages]
+        for n, f in enumerate(t[:most]):
+            out.append(col("run", f"{name if n == 0 else '':9} ") + running(f, typ, usd))
+        if len(t) > most:
+            out.append(f"{'':10} and {len(t) - most} more")
+        if not t:
+            out.append(col("run", f"{name:9} ") + col("dim", "-"))
+    you = []
+    for f in act:
+        if f["stage"] in ("escalated", "hold"):
             try:
-                with open(f"{ORCH}/tasks/{i}.escalate.txt") as fh:
-                    bits.append("".join(c if c.isprintable() else " " for c in fh.read(200)).strip())
+                with open(f"{ORCH}/tasks/{f['id']}.escalate.txt") as fh:
+                    why = "".join(c if c.isprintable() else " " for c in fh.read(160)).strip()
             except OSError:
-                pass
-        elif el is not None:
-            bits.append(f"{dur(el)} of ~{dur(t)}")
-            live = read(f"{ORCH}/tasks/{i}.live.json", {}) or {}
-            if st == "check":
-                bits.append(suite(f))
-            elif not live.get("done"):
-                bits.append(f"{live.get('model', '')}, step {live.get('turns', 0)}" + (f": {live['last']}" if live.get("last") else ""))
-        elif st == "wait":
-            bits.append("waits for " + ", ".join(str(w.get("dep")) for w in f.get("waits") or [] if isinstance(w, dict)))
-        elif st != "ready":
-            nb = f.get("not_before", 0) - time.time()
-            bits.append(f"retry in {dur(nb)}" if nb > 0 else f"queued {dur(time.time() - f.get('since', time.time()))}")
-        rounds = sum(1 for x in f.get("timers") or [] if x.get("job") == "exec") + (st == "exec" and el is not None)
-        if rounds > 1:
-            bits.append(f"pass {rounds}")
-        if usd.get(i):
-            bits.append(f"${usd[i]:.2f}")
-        head = f"  {i:6} {'█' * n}{'░' * (10 - n)} {pc:3}% {name[st]}"
-        tail = " · ".join(b for b in bits if b)
-        room = max(10, width - len(head) - 3)
-        out.append(col("bad" if st == "stop" else "ok" if st == "ready" else "run", head) + (" " + (tail if len(tail) <= room else tail[:room - 1] + "…") if tail else ""))
-    if len(rows) > most:
-        out.append(col("dim", f"  and {len(rows) - most} more: " + ", ".join(f["id"] for f in rows[most:most + 12])))
-    return out
+                why = f["stage"]
+            you.append(f"{tag(f['id'])} {why}")
+        elif f["stage"] == "ready":
+            you.append(tag(f["id"]) + " ready: land")
+    if you:
+        out.append(col("you", "WAITING FOR YOU ") + " | ".join(you))
+    q = [f"-> {tag(f['id'])}" + (" (waits for " + ", ".join(str(w.get("dep")) for w in f.get("waits") or [] if isinstance(w, dict)) + ")" if f.get("waits") else "")
+         for f in act if f["stage"] == "wait"]
+    known = {f["id"] for f in every}
+    files = sorted(m[1] for m in (re.fullmatch(r"([A-Z]+-\d+)\.md", os.path.basename(p)) for p in glob.glob(ORCH + "/tasks/*.md")) if m)
+    q += [f"{i} (not on the belt)" for i in files if i not in known]
+    out.append(col("dim", f"{'QUEUE':9} ") + (" | ".join(q[:most]) + (f" | and {len(q) - most} more" if len(q) > most else "") if q else col("dim", "-")))
+    pools = (read(ORCH + "/tasks/pools.json", {}) or {}).get("pools") or {}
+    if pools:
+        busy = lambda st: sum(1 for f in act if f["stage"] in st and is_run(f))
+        out.append(col("dim", f"{'POOLS':9} ") + " | ".join(f"{p} {busy(st)}/{(pools.get(p) or {}).get('size', '?')}" for _n, st, p in ROWS))
+    m = models()
+    if m:
+        out.append(col("dim", f"{'MODELS':9} ") + m)
+    return [fit(l, width) for l in out]
 
 
 def settings(change):
@@ -220,8 +347,10 @@ def main():
     if a == ["--board"]:
         return print("\n".join(board(shutil.get_terminal_size().columns, 100)) or "belt not running, no tasks")
     data = "" if sys.stdin.isatty() else sys.stdin.read()
-    prev = read(PREV)
-    if prev and prev.get("command"):
+    prev, mine = read(PREV), head(data) if setting("STATUS_HEAD") == "own" else ""
+    if mine:
+        print(mine)
+    elif prev and prev.get("command"):
         try:
             o = subprocess.run(["bash", "-c", prev["command"]], input=data, capture_output=True, text=True, timeout=5).stdout.rstrip("\n")
             if o:

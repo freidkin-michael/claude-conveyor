@@ -264,9 +264,9 @@ class Belt(unittest.TestCase):
         show = lambda: subprocess.run(["python3", self.o + "/scripts/statusline.py", "--board"], env=dict(self.env, COLUMNS="200"), capture_output=True, text=True).stdout
         self.assertNotIn("%]", show()); self.assertNotIn("suite", show())
         open(q + "test-abc1234.source.log", "w").write("... [ 40%]\n.. [100%]\n"); open(q + "test-abc1234.compiled.log", "w").close()
-        self.assertIn("fast tests 100%", show())
+        self.assertIn("100% fast tests", show())
         open(q + "test-abc1234.compiled.log", "w").write(".... [  3%]\n.... [ 76%]\n..")
-        self.assertIn("full suite 76%", show())
+        self.assertIn("76% full suite", show())
 
     def test_status_line(self):
         sl = lambda *a, i="": subprocess.run(["python3", self.o + "/scripts/statusline.py", *a], env=dict(self.env, CLAUDE_CONFIG_DIR=self.t + "/cc", COLUMNS="200"),
@@ -282,8 +282,22 @@ class Belt(unittest.TestCase):
         while time.time() < end and not os.path.exists(self.o + "/tasks/T-14.live.json"):
             time.sleep(0.5)
         o = subprocess.run(["bash", "-c", s["statusLine"]["command"]], input="{}", env=dict(self.env, COLUMNS="200"), capture_output=True, text=True).stdout
-        for x in ("mine", "waiting 0", "plan 0", "code T-14,T-15", "tests 0", "review 0", "ready 0", "needs you 0", "sonnet, step", "queued"):
+        for x in ("mine", "tasks running", "DESIGN", "EXEC", "TEST", "REVIEW", "T-14", "T-15", "queued", "writes the code", "sonnet turn", "QUEUE", "POOLS", "exec 1/", "MODELS"):
             self.assertIn(x, o)
+        self.assertNotIn("longer than", o); self.assertNotIn("WAITING FOR YOU", o)
+        p14 = self.o + "/tasks/T-14.flow.json"; f = json.load(open(p14)); f["t0"]["exec"] -= 4000; json.dump(f, open(p14, "w"))
+        self.assertIn("longer than the usual", sl("--board").stdout, "a stage that is late says so")
+        log = self.o + "/tasks/T-14.selfgate-abc1234.tests.log"; open(log, "w").write("....\n")
+        self.assertIn("self-gate: no test output yet", sl("--board").stdout)
+        open(log, "w").write(".... [ 43%]\n"); self.assertIn("[####------] 43% self-gate tests", sl("--board").stdout)
+        p15 = self.o + "/tasks/T-15.flow.json"; f = json.load(open(p15)); f["stage"] = "escalated"; json.dump(f, open(p15, "w"))
+        open(self.o + "/tasks/T-15.escalate.txt", "w").write("which colour?\n"); open(self.o + "/tasks/T-77.md", "w").write("# T-77: x\n")
+        o = sl("--board").stdout
+        self.assertRegex(o, r"WAITING FOR YOU \S*T-15\S* which colour"); self.assertIn("T-77 (not on the belt)", o)
+        open(self.o + "/config.env", "a").write("\nSTATUS_HEAD=own\n")
+        o = sl(i=json.dumps({"workspace": {"current_dir": "/x/y"}, "model": {"display_name": "M 1"}, "rate_limits": {"five_hour": {"used_percentage": 99}}, "context_window": {"used_percentage": 47}})).stdout
+        self.assertTrue(o.startswith("/x/y | 5h [#########-] 99% | M 1 | ctx [####------] 47%\n"), o); self.assertNotIn("mine", o)
+        self.assertTrue(sl(i="not json").stdout.startswith("mine"), "without that JSON the earlier line stays")
         sl("--remove"); self.assertEqual(json.load(open(p))["statusLine"]["command"], "echo mine; cat")
         open(p, "w").write("{broken"); self.assertNotEqual(sl("--install").returncode, 0); self.assertEqual(open(p).read(), "{broken")
 
