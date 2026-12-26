@@ -198,6 +198,26 @@ class Belt(unittest.TestCase):
         self.assertEqual(self.flow("T-6").get("stage"), "cancelled")
         self.assertEqual(self.sh("pgrep", "-f", self.t + "/claude").stdout, "")
 
+    def test_a_hung_run_of_the_executor_ends_by_itself(self):
+        self.task("T-40"); clone = self.o + "/wt/exec-T-40"; os.makedirs(self.o + "/wt", exist_ok=True)
+        self.sh("git", "clone", "-q", self.live, clone)
+        os.makedirs(clone + "/tests"); hang = "import subprocess, time\nsubprocess.Popen(['sleep', '4242.5'])\ntime.sleep(4242)\n"
+        open(clone + "/hang.py", "w").write(hang)
+        prof = open(self.o + "/profiles/toy.sh").read()
+        prof = re.sub(r"(?m)^profile_quick_tests.*$", 'profile_quick_tests() { [ "$1" != tests/red.py ] || return 1; [ "$1" != tests/env.py ] || return 3; [ "$1" != tests/green.py ] || return 0; echo "files $*"; python3 hang.py x; }', prof)
+        prof = re.sub(r"(?m)^TEST_SOURCE=.*$", 'TEST_SOURCE="python3 hang.py x"', prof)
+        open(self.o + "/profiles/toy.sh", "w").write(prof)
+        with open(self.o + "/config.env", "a") as f:
+            f.write("TEST_QUICK_TIMEOUT=2\nTEST_SOURCE_TIMEOUT=2\n")
+        run = lambda *a: subprocess.run(["bash", self.o + "/scripts/run_tests.sh", *a], cwd=clone, env=self.env, capture_output=True, text=True, timeout=60)
+        for args, says in ((("tests/a.py", "tests/b.py::test_x"), "files tests/a.py tests/b.py::test_x"), ((), "RED")):
+            r = run(*args); out = r.stdout + r.stderr
+            self.assertEqual(r.returncode, 1, out); self.assertIn("HUNG", out); self.assertIn("KeyboardInterrupt", out); self.assertIn("hang.py", out); self.assertIn(says, out)
+            self.assertNotIn("sleep 4242.5", self.sh("ps", "-eo", "args").stdout.split("\n"), "what the run started is left behind")
+        for f, rc in (("red", 1), ("env", 3), ("green", 0)):
+            r = run(f"tests/{f}.py"); self.assertEqual(r.returncode, rc, r.stdout + r.stderr); self.assertNotIn("HUNG", r.stdout)
+        self.assertEqual(run("tests/a.py; id").returncode, 3)
+
     def test_role_rules(self):
         self.task("T-7")
         e = dict(self.env, LAUNCH_PRINT_ROLE="1")

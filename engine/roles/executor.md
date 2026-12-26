@@ -13,6 +13,7 @@ Work
   network. Never read or touch the live tree, private data or secrets, not through a script or a test either.
 - Tests first: map every acceptance line to a test, on every variant of the task; then the code.
 - While you work: `ORCH_DIR/scripts/run_tests.sh tests/plugins/test_x.py ...` (only the files you touch, about a minute).
+  A run that hangs is ended by the script itself and says HUNG: fix the cause. Never wait for a run with `sleep` or `tail --pid`.
 - One commit on top of Base, amend for fixes; stage named files; no co-author trailer, no task id in the message or code.
   Commit as soon as the code is sane, so a timeout loses nothing.
 - At the end, after the LAST amend: `ORCH_DIR/scripts/self_gate.sh`, in the foreground. It runs preflight, the fast tests and the
