@@ -27,7 +27,7 @@ The `belt` command does the work inside (`belt help`).
 ## Unattended
 
 - `belt start` installs a user service: the belt comes back after a crash, a hang and a reboot. `belt stop` removes it.
-- The status line shows a row per stage with the task at work, then what waits for you, the queue, the pools and the models. Your own line stays above it (`STATUS_HEAD=own` in config.env: folder, usage limits, model and context instead). The same in a
+- The status line shows a row per stage with the task at work (while tests run: how many are done and when the last one ended; red after 3 minutes without one), then what waits for you, the queue, the pools and the models. Your own line stays above it (`STATUS_HEAD=own` in config.env: folder, usage limits, model and context instead). The same in a
   terminal: `belt board`. The percentage comes from the usual time of the stages, so it is an estimate.
 - A role that goes silent is stopped and started again (`ROLE_STALL`); its work is kept.
 - The belt gets out of technical dead ends by itself: a retry, or a fresh session on the strong model (`AUTO_RECOVER`).

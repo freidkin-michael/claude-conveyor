@@ -6,12 +6,13 @@ usage: statusline.py               print it (stdin: Claude Code's JSON, passed o
        statusline.py --remove      put the earlier one back
 STATUS_HEAD=own in config.env: the first line is folder, usage limits, model and context instead of the earlier status line.
 Reads files of tasks/, models.conf and config.env only."""
-import functools, glob, json, os, re, shutil, subprocess, sys, time
+import fcntl, functools, glob, json, os, re, shutil, subprocess, sys, time
 
 ORCH = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 JOB = {"design": "design", "design_review": "design_review", "exec": "exec", "docrev": "docrev", "check": "test", "final": "final"}
 TYPICAL = {"design": 180, "design_review": 120, "exec": 900, "docrev": 60, "test": 600, "final": 120}   # until there is history
 SETTINGS = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "settings.json")
+SILENT = 180   # seconds without a finished test after which the row turns red
 PREV = ORCH + "/tasks/statusline.prev.json"
 C = {"dim": "2", "bad": "1;31", "run": "1;36", "b": "1", "go": "1;32", "you": "1;33"}
 
@@ -58,17 +59,33 @@ def progress(f, typ):
     return int(100 * (sum(w[:n]) + part * w[n]) / sum(w)), el, w[n]
 
 
+def tests(p):
+    """(percent or None, tests done) of a pytest log. A line gets its [ NN%] only when it is full; the tests of the open line are
+    counted with the share of the lines before it. Another runner that prints [ NN%]: the last one"""
+    with open(p, "rb") as fh:
+        text = fh.read(400000).decode("utf-8", "replace")
+    n = pc = 0
+    for m in re.finditer(r"(?m)^([.sxXFE]+) *\[ *(\d{1,3})%\]", text):
+        n, pc = (n if int(m[2]) >= pc else 0) + len(m[1]), int(m[2])     # a lower percent: a second run in the same log
+    last = text.rsplit("\n", 1)[-1]
+    more = len(last) if re.fullmatch(r"[.sxXFE]+", last) else 0
+    if more and pc == 100:
+        n = pc = 0
+    if n and pc:
+        return (min(99, int(pc + more * pc / n)) if more else pc), n + more
+    m = re.findall(r"\[ *(\d{1,3})%\]", text)
+    return (int(m[-1]) if m and not more else None), more
+
+
 def suite(f):
-    """how far the running tests are: the last [ NN%] of the newest test log of this commit ('' = the runner prints none)"""
+    """how far the running tests are, `name NN%`, from the newest test log of this commit ('' = the runner prints none)"""
     for stage, name in (("compiled", "full suite"), ("source", "fast tests")):
         try:
-            with open(f"{ORCH}/tasks/{f['id']}.test-{str(f.get('sha') or '')[:7]}.{stage}.log", "rb") as fh:
-                fh.seek(0, 2); fh.seek(max(0, fh.tell() - 20000))
-                m = re.findall(rb"\[ *(\d{1,3})%\]", fh.read())
+            pc = tests(f"{ORCH}/tasks/{f['id']}.test-{str(f.get('sha') or '')[:7]}.{stage}.log")[0]
         except OSError:
             continue
-        if m:
-            return f"{name} {int(m[-1])}%"
+        if pc is not None:
+            return f"{name} {pc}%"
     return ""
 
 
@@ -89,7 +106,6 @@ def costs():
 def daemon():
     """'' = runs, else what is wrong"""
     try:
-        import fcntl
         with open(ORCH + "/tasks/conveyor.lock") as f:
             try:
                 fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
@@ -138,15 +154,30 @@ def ago(t):
     return "" if not t else dur(max(0, time.time() - t))
 
 
+def held(p):
+    """does a program hold the lock on this file?"""
+    try:
+        with open(p) as fh:
+            fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def gate(f, t0):
-    """the executor's own test run: (percent or None, words, seconds since its log changed); None when none ran in this round"""
-    logs = [(os.path.getmtime(p), p) for p in glob.glob(f"{ORCH}/tasks/{f['id']}.selfgate-*.tests.log")]
+    """the executor's own test run (scripts/run_tests.sh): (percent or None, words, when its log changed); None when none is on"""
+    q = f"{ORCH}/tasks/{f['id']}."
+    logs = [(os.path.getmtime(p), p) for p in glob.glob(q + "selfgate-*.tests.log") + glob.glob(q + "quick.tests.log")]
     if not logs or max(logs)[0] < t0:
         return None
-    at, p = max(logs)
-    with open(p, "rb") as fh:
-        fh.seek(0, 2); fh.seek(max(0, fh.tell() - 20000)); m = re.findall(rb"\[ *(\d{1,3})%\]", fh.read())
-    return (int(m[-1]), "self-gate tests", at) if m else (None, "self-gate: no test output yet", at)
+    at, p = max(logs); own = p.endswith(".quick.tests.log")
+    if not held(q + "testrun"):
+        done = p[:-len(".tests.log")] + ".json"     # the self-gate writes it at its end
+        return None if own or os.path.exists(done) and os.path.getmtime(done) >= at else (100, "self-gate: acceptance commands", at)
+    pc, n = tests(p); name = "own tests" if own else "self-gate tests"
+    return pc, name if pc is not None else f"{name}: {n} done" if n else f"{name}: no output yet", at
 
 
 def running(f, typ, usd):
@@ -157,24 +188,27 @@ def running(f, typ, usd):
         nb = f.get("not_before", 0) - time.time()
         return tag(i) + " " + col("dim", f"retry in {dur(nb)}" if nb > 0 else f"queued {ago(f.get('since'))}")
     live = read(f"{ORCH}/tasks/{i}.live.json", {}) or {}
-    t0, pc, what, log = time.time() - el, min(95, 100 * el / t) if t else 0, "", live.get("at")
+    t0, pc, what, log, test = time.time() - el, min(95, 100 * el / t) if t else 0, "", live.get("at"), None     # test: when one last ended
     if st == "check":
         what = suite(f); m = re.search(r"(\d+)%$", what); pc = int(m[1]) if m else pc
         what = re.sub(r" \d+%$", "", what) or "no test output yet"
         logs = [os.path.getmtime(p) for p in glob.glob(f"{ORCH}/tasks/{i}.test-*.log")]; log = max(logs) if logs else None
+        test = log if m else None
     elif st in ("exec", "docrev"):
         g = gate(f, t0)
         if g and not live.get("done"):
-            what, log = g[1], max(g[2], log or 0); pc = pc if g[0] is None else g[0]
+            what, pc, log = g[1], g[0], None; test = g[2] if "acceptance" not in what else None
     if not what:
         what = {"design": "writes the plan", "design_review": "checks the plan", "exec": "writes the code", "docrev": "checks the docs", "final": "reviews"}.get(st, st)
     if el > t:
         what += f", longer than the usual {dur(t)}"
+    quiet = time.time() - test if test else 0
+    late = " " + col("bad", f"no test ended for {dur(quiet)}") if quiet > SILENT else ""
     rounds = sum(1 for x in f.get("timers") or [] if x.get("job") == "exec") + (st == "exec")
-    bits = [f"log {ago(log)} ago" if log else "", f"pass {rounds}" if rounds > 1 else "", f"${usd[i]:.2f}" if usd.get(i) else ""]
+    bits = [f"last test {ago(test)} ago" if test and not late else f"log {ago(log)} ago" if log and not test else "", f"pass {rounds}" if rounds > 1 else "", f"${usd[i]:.2f}" if usd.get(i) else ""]
     if st != "check" and not live.get("done"):
         bits.append(f"{live.get('model', '')} turn {live.get('turns', 0)}" + (f": {live['last']}" if live.get("last") else ""))
-    return f"{tag(i)} {dur(el)} " + col("go", f"{bar(pc)} {what}") + " " + col("dim", " ".join(b for b in bits if b))
+    return f"{tag(i)} {dur(el)} " + col("go", (f"{bar(pc)} " if pc is not None else "") + what) + late + " " + col("dim", " ".join(b for b in bits if b))
 
 
 def head(data):

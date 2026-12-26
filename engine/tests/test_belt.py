@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end test of the belt on a temporary repo with a stub `claude`. Nothing real is touched: its own
 orchestration dir, its own "live" repo, no network, no model. usage: python3 tests/test_belt.py"""
-import json, os, re, shutil, subprocess, sys, tempfile, time, unittest
+import fcntl, json, os, re, shutil, subprocess, sys, tempfile, time, unittest
 
 SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STUB = r'''#!/usr/bin/env python3
@@ -285,8 +285,36 @@ class Belt(unittest.TestCase):
         self.assertNotIn("%]", show()); self.assertNotIn("suite", show())
         open(q + "test-abc1234.source.log", "w").write("... [ 40%]\n.. [100%]\n"); open(q + "test-abc1234.compiled.log", "w").close()
         self.assertIn("100% fast tests", show())
-        open(q + "test-abc1234.compiled.log", "w").write(".... [  3%]\n.... [ 76%]\n..")
-        self.assertIn("76% full suite", show())
+        line = "." * 72; log = q + "test-abc1234.compiled.log"
+        open(log, "w").write(f"{line} [ 30%]\n{line} [ 60%]\n")
+        self.assertIn("60% full suite", show()); self.assertIn("last test 0s ago", show())
+        open(log, "a").write("." * 58); self.assertIn("84% full suite", show(), "the open line counts")
+        os.utime(log, (time.time() - 500,) * 2); os.utime(q + "test-abc1234.source.log", (time.time() - 600,) * 2)
+        self.assertIn("no test ended for 8m", show()); self.assertNotIn("last test", show())
+
+    def test_the_status_line_shows_the_executors_own_tests(self):
+        q = self.o + "/tasks/T-40."; clone = self.o + "/wt/exec-T-40"; os.makedirs(self.o + "/wt", exist_ok=True)
+        self.task("T-40"); self.sh("git", "clone", "-q", self.live, clone); os.makedirs(clone + "/tests")
+        json.dump({"id": "T-40", "stage": "exec", "jobs": {"exec": "running"}, "t0": {"exec": time.time() - 60}}, open(q + "flow.json", "w"))
+        show = lambda: subprocess.run(["python3", self.o + "/scripts/statusline.py", "--board"], env=dict(self.env, COLUMNS="200"), capture_output=True, text=True).stdout
+        self.assertIn("writes the code", show())
+        prof = open(self.o + "/profiles/toy.sh").read()
+        run = "printf %058d 0 | tr 0 .; until [ -e go1 ]; do sleep 0.1; done; printf '%014d [ 30%%]\\n%036d' 0 0 | tr 0 . | sed 's/3.%/30%/'; until [ -e go2 ]; do sleep 0.1; done; echo; echo last words; exit 1"
+        prof = re.sub(r"(?m)^profile_quick_tests.*$", lambda _: "profile_quick_tests() { bash ./run.sh; }", prof)
+        open(self.o + "/profiles/toy.sh", "w").write(prof); open(clone + "/run.sh", "w").write(run)
+        p = subprocess.Popen(["bash", self.o + "/scripts/run_tests.sh", "tests/a.py"], cwd=clone, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+        def until(what):
+            end = time.time() + 20
+            while time.time() < end and what not in show():
+                time.sleep(0.2)
+            self.assertIn(what, show())
+        until("own tests: 58 done"); self.assertNotIn("%]", show()); self.assertNotRegex(show(), r"\[[#-]{10}\]", "no bar by the clock while the tests are counted")
+        open(clone + "/go1", "w").close(); until("45% own tests"); self.assertIn("last test", show())
+        os.utime(q + "quick.tests.log", (time.time() - 1,) * 2)
+        open(clone + "/go2", "w").close(); out = p.communicate(timeout=20)[0]
+        self.assertEqual(p.returncode, 1, out); self.assertIn("last words", out); self.assertIn("." * 58, out)
+        o = show(); self.assertIn("writes the code", o); self.assertNotIn("own tests", o)
 
     def test_status_line(self):
         sl = lambda *a, i="": subprocess.run(["python3", self.o + "/scripts/statusline.py", *a], env=dict(self.env, CLAUDE_CONFIG_DIR=self.t + "/cc", COLUMNS="200"),
@@ -308,8 +336,11 @@ class Belt(unittest.TestCase):
         p14 = self.o + "/tasks/T-14.flow.json"; f = json.load(open(p14)); f["t0"]["exec"] -= 4000; json.dump(f, open(p14, "w"))
         self.assertIn("longer than the usual", sl("--board").stdout, "a stage that is late says so")
         log = self.o + "/tasks/T-14.selfgate-abc1234.tests.log"; open(log, "w").write("....\n")
-        self.assertIn("self-gate: no test output yet", sl("--board").stdout)
+        lock = open(self.o + "/tasks/T-14.testrun", "w"); fcntl.flock(lock, fcntl.LOCK_EX)
+        self.assertIn("self-gate tests: no output yet", sl("--board").stdout)
         open(log, "w").write(".... [ 43%]\n"); self.assertIn("[####------] 43% self-gate tests", sl("--board").stdout)
+        lock.close(); self.assertIn("self-gate: acceptance commands", sl("--board").stdout)
+        open(self.o + "/tasks/T-14.selfgate-abc1234.json", "w").write("{}"); self.assertIn("writes the code", sl("--board").stdout)
         p15 = self.o + "/tasks/T-15.flow.json"; f = json.load(open(p15)); f["stage"] = "escalated"; json.dump(f, open(p15, "w"))
         open(self.o + "/tasks/T-15.escalate.txt", "w").write("which colour?\n"); open(self.o + "/tasks/T-77.md", "w").write("# T-77: x\n")
         o = sl("--board").stdout

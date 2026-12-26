@@ -11,7 +11,7 @@ id="$(basename "$clone")"; id="${id#exec-}"
 sha="$(git rev-parse HEAD)"; s7="${sha:0:7}"; out="$ORCH_DIR/tasks/$id.selfgate-$s7.json"; log="$ORCH_DIR/tasks/$id.selfgate-$s7.tests.log"
 exec 7>"$clone/.git/belt-run.lock"; flock -w 3600 7 || { echo "another run holds $clone for an hour"; exit 3; }
 echo "== preflight $s7"; bash "$here/scripts/preflight.sh" "$id" "$s7"; pre=$?
-if [ "$pre" = 0 ]; then echo "== fast tests"; bash "$here/scripts/run_tests.sh" > "$log" 2>&1 7>&-; t=$?; tail -n 25 "$log"
+if [ "$pre" = 0 ]; then echo "== fast tests"; SELF_GATE=1 bash "$here/scripts/run_tests.sh" > "$log" 2>&1 7>&-; t=$?; tail -n 25 "$log"
 else t=1; echo "== tests not run: fix the preflight findings first"; fi
 a=1; if [ "$pre" = 0 ] && [ "$t" = 0 ]; then echo "== acceptance"; bash "$here/scripts/accept.sh" 7>&-; a=$?; fi
 [ "$(git rev-parse HEAD)" = "$sha" ] && [ -z "$(git status --porcelain)" ] || { echo "the clone changed during the gate: run it again"; exit 3; }

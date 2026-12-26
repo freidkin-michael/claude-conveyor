@@ -15,7 +15,16 @@ for a in "$@"; do   # test files only: no pytest options (-p loads code, -c read
   [[ "$a" =~ ^tests/[A-Za-z0-9_./:-]+$ ]] && [[ "$a" != *..* ]] || { echo "not a test path: $a"; exit 3; }
 done
 limited() {   # <seconds> <command string>: 0, 1, or 3 as the command said it
-  CAP_SIGNAL=INT bash "$here/scripts/capped.sh" "$1" "$2"; local r=$?
+  # for the status line: the lock says that a run is on, the log how far it is (the self-gate keeps a log of its own)
+  local r t log="$ORCH_DIR/tasks/$id.quick.tests.log"
+  exec 8>"$ORCH_DIR/tasks/$id.testrun"; flock -w 5 8 || true
+  if [ -n "${SELF_GATE:-}" ]; then CAP_SIGNAL=INT bash "$here/scripts/capped.sh" "$1" "$2" 8>&-; r=$?
+  else
+    exec 6> >(ulimit -f $(( ${TEST_LOG_MAX_MB:-200} * 1024 )); exec tee "$log" 8>&-); t=$!
+    CAP_SIGNAL=INT bash "$here/scripts/capped.sh" "$1" "$2" >&6 2>&1 6>&- 8>&-; r=$?; exec 6>&-
+    for _ in $(seq 50); do kill -0 "$t" 2>/dev/null || break; sleep 0.1; done   # its last lines; not for ever: a program left behind can hold the pipe
+  fi
+  exec 8>&-
   case "$r" in 124|137) echo "HUNG: a test did not end; the place it stood at is above. Fix the cause, then run again."; return 1 ;; esac
   return "$r"
 }
