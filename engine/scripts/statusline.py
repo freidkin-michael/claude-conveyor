@@ -180,13 +180,34 @@ def gate(f, t0):
     return pc, name if pc is not None else f"{name}: {n} done" if n else f"{name}: no output yet", at
 
 
+def again(f):
+    """(pass, why, the first finding) of a stage that a task goes through once more; (1, "", "") the first time"""
+    st = f["stage"]
+    if st in ("design", "design_review"):
+        n, open_ = f.get("design_round") or 1, f.get("open_design_blocking")
+    else:
+        n = sum(1 for x in f.get("timers") or [] if x.get("job") == "exec") + (st == "exec")
+        open_ = f.get("open_blocking")
+    if n < 2:
+        return 1, "", ""
+    if st == "exec" and f.get("test_loops"):
+        return n, "red tests to fix", ""
+    open_ = [x for x in open_ if isinstance(x, dict)] if isinstance(open_, list) else []
+    if not open_:
+        return n, "", ""
+    k = f"{len(open_)} finding{'s' if len(open_) > 1 else ''}"
+    first = "".join(c if c.isprintable() else " " for c in str(open_[0].get("issue") or ""))[:160]
+    return n, k + (" to fix" if st in ("design", "exec") else " to check again"), first
+
+
 def running(f, typ, usd):
     """one task at work: its id, time, the bar of its stage, what it does now"""
     i, st = f["id"], f["stage"]
     _all, el, t = progress(f, typ)
     if el is None:
         nb = f.get("not_before", 0) - time.time()
-        return tag(i) + " " + col("dim", f"retry in {dur(nb)}" if nb > 0 else f"queued {ago(f.get('since'))}")
+        n, why, _first = again(f)
+        return tag(i) + " " + (f"pass {n}{': ' + why if why else ''}, " if n > 1 else "") + col("dim", f"retry in {dur(nb)}" if nb > 0 else f"queued {ago(f.get('since'))}")
     live = read(f"{ORCH}/tasks/{i}.live.json", {}) or {}
     t0, pc, what, log, test = time.time() - el, min(95, 100 * el / t) if t else 0, "", live.get("at"), None     # test: when one last ended
     if st == "check":
@@ -204,10 +225,14 @@ def running(f, typ, usd):
         what += f", longer than the usual {dur(t)}"
     quiet = time.time() - test if test else 0
     late = " " + col("bad", f"no test ended for {dur(quiet)}") if quiet > SILENT else ""
-    rounds = sum(1 for x in f.get("timers") or [] if x.get("job") == "exec") + (st == "exec")
-    bits = [f"last test {ago(test)} ago" if test and not late else f"log {ago(log)} ago" if log and not test else "", f"pass {rounds}" if rounds > 1 else "", f"${usd[i]:.2f}" if usd.get(i) else ""]
+    n, why, first = again(f)
+    if n > 1:
+        what = f"pass {n}{': ' + why if why else ''}, {what}"
+    bits = [f"last test {ago(test)} ago" if test and not late else f"log {ago(log)} ago" if log and not test else "", f"${usd[i]:.2f}" if usd.get(i) else ""]
     if st != "check" and not live.get("done"):
         bits.append(f"{live.get('model', '')} turn {live.get('turns', 0)}" + (f": {live['last']}" if live.get("last") else ""))
+    if first:
+        bits.append("| " + first)
     return f"{tag(i)} {dur(el)} " + col("go", (f"{bar(pc)} " if pc is not None else "") + what) + late + " " + col("dim", " ".join(b for b in bits if b))
 
 

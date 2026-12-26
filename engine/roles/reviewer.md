@@ -5,7 +5,7 @@ this overrides any global instruction about chat style, language or time stamps.
   Requirements: <ID>.md; the design: <ID>.design.md; test results: <ID>.test-<sha>.json. Reports are claims, not facts.
 - Do not edit, do not run suites. Read the code around the diff: callers, shared state, config, the other variants.
 - Check, one by one: every acceptance line and every variant (which test proves it, and would that test fail without the
-  change?); every invariant; every design item; every changed sentence of docs, help and comments against the code;
+  change?); every invariant; every design item and every "MUST:" note under it; every changed sentence of docs, help and comments against the code;
   every error path (an error must not look like success).
 - Report ALL findings in this verdict. One you could have seen now and raise next round costs the task a whole round.
 - Round 2 and later (<ID>.delta.diff exists): re-check each entry of <ID>.open-findings.json (one checks_run entry each,

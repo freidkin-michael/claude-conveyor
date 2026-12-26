@@ -316,6 +316,22 @@ class Belt(unittest.TestCase):
         self.assertEqual(p.returncode, 1, out); self.assertIn("last words", out); self.assertIn("." * 58, out)
         o = show(); self.assertIn("writes the code", o); self.assertNotIn("own tests", o)
 
+    def test_the_status_line_says_which_pass_and_why(self):
+        p = self.o + "/tasks/T-7.flow.json"; now = time.time(); run = lambda j, **k: dict({"id": "T-7", "jobs": {j: "running"}, "t0": {j: now - 9}}, **k)
+        show = lambda f: (json.dump(f, open(p, "w")), subprocess.run(["python3", self.o + "/scripts/statusline.py", "--board"], env=dict(self.env, COLUMNS="250"), capture_output=True, text=True).stdout)[1]
+        two = [{"issue": "the answer\nis lost", "severity": "blocking"}, {"issue": "b"}]; ex = [{"job": "exec", "secs": 9}]
+        self.assertNotIn("pass", show(run("design", stage="design", design_round=1)))
+        o = show(run("design", stage="design", design_round=2, open_design_blocking=two)); self.assertIn("pass 2: 2 findings to fix, writes the plan", o); self.assertIn("| the answer is lost", o)
+        self.assertIn("pass 3: 1 finding to check again, checks the plan", show(run("design_review", stage="design_review", design_round=3, open_design_blocking=two[:1])))
+        self.assertIn("pass 2: 1 finding to fix, ", show(dict(run("x", stage="design", design_round=2, open_design_blocking=two[:1]), jobs={"design": "pending"})))
+        self.assertNotIn("pass", show(run("exec", stage="exec", design_round=2, open_design_blocking=two)), "rounds of the plan are not passes of the code")
+        self.assertIn("pass 2: 2 findings to fix, writes the code", show(run("exec", stage="exec", timers=ex, open_blocking=two)))
+        self.assertIn("pass 2: red tests to fix, writes the code", show(run("exec", stage="exec", timers=ex, test_loops=1, open_blocking=two)))
+        self.assertIn("pass 2: 2 findings to check again, reviews", show(run("final", stage="final", timers=ex * 2, open_blocking=two)))
+        self.assertIn("pass 2, no test output yet", show(run("test", stage="check", timers=ex * 2)))
+        for odd in (None, "x", [1], [{}]):
+            self.assertIn("pass 2", show(run("design", stage="design", design_round=2, open_design_blocking=odd)))
+
     def test_status_line(self):
         sl = lambda *a, i="": subprocess.run(["python3", self.o + "/scripts/statusline.py", *a], env=dict(self.env, CLAUDE_CONFIG_DIR=self.t + "/cc", COLUMNS="200"),
                                              input=i, capture_output=True, text=True)
