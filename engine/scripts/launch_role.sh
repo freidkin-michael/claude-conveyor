@@ -90,5 +90,5 @@ export ORCH_DIR ROLE_STALL="${ROLE_STALL:-900}" ROLE_STALL_TOOL="${ROLE_STALL_TO
 # the message goes via stdin: the variadic tool flags would swallow a positional prompt
 exec python3 -I "$S/run_role.py" "$id" "$role" "$model" "${effort:--}" "$limit" -- \
   "${CLAUDE_BIN:-claude}" -p --output-format stream-json --verbose --settings '{"language":"english"}' "${slim[@]}" "${resume[@]}" --model "$model" \
-  --append-system-prompt-file "$role_file" --add-dir "$ORCH_DIR/tasks" --add-dir "$ORCH_DIR/profiles/$REPO_NAME" "${dirs[@]}" "${perm[@]}" \
+  --append-system-prompt-file "$role_file" --add-dir "$ORCH_DIR/tasks" --add-dir "$ORCH_DIR/roles" --add-dir "$ORCH_DIR/profiles/$REPO_NAME" "${dirs[@]}" "${perm[@]}" \
   --allowedTools "${allow[@]}" --disallowedTools "${deny[@]}" < "${PROMPT_FILE:?}"

@@ -31,7 +31,8 @@ The `belt` command does the work inside (`belt help`).
   terminal: `belt board`. The percentage comes from the usual time of the stages, so it is an estimate.
 - A role that goes silent is stopped and started again (`ROLE_STALL`); its work is kept.
 - The belt gets out of technical dead ends by itself: a retry, or a fresh session on the strong model (`AUTO_RECOVER`).
-- When it needs a decision it runs `NOTIFY_CMD`, and reminds you every `NOTIFY_REPEAT_H` hours.
+- Signed out of Claude: it tells you once and goes on by itself after you sign in; no try is spent.
+- When it needs a decision it runs `NOTIFY_CMD`, and reminds you every `NOTIFY_REPEAT_H` hours. `NOTIFY_SETTLED=1`: it also says when a message is settled, to take it back.
 - `TASK_BUDGET_USD` caps the price of one task; `belt cost` shows what was spent.
 
 ## Models and cost

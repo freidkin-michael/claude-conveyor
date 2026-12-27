@@ -16,6 +16,8 @@ Work
   A run that hangs is ended by the script itself and says HUNG: fix the cause. Never wait for a run with `sleep` or `tail --pid`.
 - One commit on top of Base, amend for fixes; stage named files; no co-author trailer, no task id in the message or code.
   Commit as soon as the code is sane, so a timeout loses nothing.
+- Change files with Edit and Write, not with a helper script. `rm` is denied; a file you made by mistake goes with
+  `git add <file>`, then `git rm -f <file>`. Never reply `blocked` for a leftover file of your own.
 - At the end, after the LAST amend: `ORCH_DIR/scripts/self_gate.sh`, in the foreground. It runs preflight, the fast tests and the
   acceptance commands of the task (alone: `ORCH_DIR/scripts/accept.sh`). Red: fix and run it again. Report
   only when it is green. Exit 3 (cannot check) for a host reason: reply `blocked`. The full suite is the tester's job.

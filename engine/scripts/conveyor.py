@@ -223,6 +223,52 @@ def guard():
 
 
 NOTIFY_FILE = ORCH + "/tasks/notify.json"   # {task: time of the last message about it}
+TOLD_FILE = ORCH + "/tasks/notify.open.json"   # {task: [kind, time]}: a message the human may still see (NOTIFY_SETTLED=1)
+_notify_lock = threading.Lock()   # one NOTIFY_CMD at a time: a "settled" never overtakes the message it takes back
+_settling = {}                    # task -> when its "settled" was last tried
+
+
+def told_open():
+    try:
+        d = json.load(open(TOLD_FILE))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def notify_cmd(i, kind, text):
+    """run NOTIFY_CMD -> what went wrong, "" when nothing did"""
+    try:
+        r = subprocess.run(["bash", "-c", cfg.get("NOTIFY_CMD")], input=text[:1500] + "\n", text=True, capture_output=True, timeout=60,
+                           cwd=ORCH, env=dict(os.environ, BELT_TASK=i, BELT_KIND=kind))
+        return (r.stderr.strip()[:200] or f"exit {r.returncode}") if r.returncode else ""
+    except Exception as e:
+        return str(e)[:200] or type(e).__name__
+
+
+def settle():
+    """NOTIFY_SETTLED=1: a message that asks for nothing any more (the task landed, was cancelled, runs again) is taken back:
+    NOTIFY_CMD with the kind "settled" and no text, tried again each minute until it works"""
+    if cfg.get("NOTIFY_SETTLED") != "1" or not cfg.get("NOTIFY_CMD"):
+        return
+    for i, was in told_open().items():
+        fl = producer(i)
+        if fl and (fl.get("stage") in ("escalated", "hold", "ready") or fl.get("env_wait") or (was[0] == "login" and fl.get("login_note"))):
+            continue
+        if fl and was[0] == "stuck" and fl.get("stage") not in ("done", "cancelled") and (fl.get("since") or 0) <= was[1]:
+            continue   # still where it was
+        if time.time() - _settling.get(i, 0) < 60:
+            continue
+        _settling[i] = time.time()
+
+        def w(i=i, was=was):
+            with _notify_lock:
+                if told_open().get(i) != was:
+                    return   # a newer message took its place
+                if not notify_cmd(i, "settled", ""):
+                    d = told_open(); d.pop(i, None)
+                    write_atomic(TOLD_FILE, json.dumps(d)); _settling.pop(i, None)
+        threading.Thread(target=w).start()
 
 
 def notify(i, kind, text):
@@ -233,19 +279,15 @@ def notify(i, kind, text):
         seen = {}
     seen[i] = time.time()
     write_atomic(NOTIFY_FILE, json.dumps(seen))
-    cmd = cfg.get("NOTIFY_CMD")
-    if not cmd:
+    if not cfg.get("NOTIFY_CMD"):
         return
 
     def w():
-        try:
-            r = subprocess.run(["bash", "-c", cmd], input=text[:1500] + "\n", text=True, capture_output=True, timeout=60, cwd=ORCH,
-                               env=dict(os.environ, BELT_TASK=i, BELT_KIND=kind))
-            err = r.stderr.strip()[:200] if r.returncode else ""
-            bad = r.returncode
-        except Exception as e:
-            bad, err = 1, str(e)[:200]
-        if bad:
+        with _notify_lock:
+            if cfg.get("NOTIFY_SETTLED") == "1":
+                write_atomic(TOLD_FILE, json.dumps({**told_open(), i: [kind, time.time()]}))
+            err = notify_cmd(i, kind, text)
+        if err:
             journal(i, f"notification failed ({kind})", err)
     t = threading.Thread(target=w)   # not a daemon thread: a CLI command waits for its message
     t.start()
@@ -424,6 +466,17 @@ def limit_reset(i, fresh=900):
     return None
 
 
+def login_lost(i, fresh=900):
+    """the words of the newest role reply of the task (last 15 min) when the login of Claude Code has ended, else an empty text"""
+    fs = [f for f in glob.glob(f"{ORCH}/tasks/{i}.*.raw.json") if os.path.getmtime(f) > time.time() - fresh]
+    try:
+        d = json.load(open(max(fs, key=os.path.getmtime)))
+        txt = str(d.get("result", "")) if d.get("is_error") else ""
+    except (OSError, ValueError, AttributeError):
+        return ""
+    return txt[:200] if re.search(r"failed to authenticate|run /login|not logged in|auth login|invalid api key", txt, re.I) else ""
+
+
 def limit_state():
     try:
         d = json.load(open(LIMIT_FILE))
@@ -483,11 +536,19 @@ def pause(fl, job, reason, timeout=False):
         save(fl)
         journal(i, f"{job} timed out, retried at once with the work kept", f"{fl['timeouts']}/{TIMEOUT_RETRIES}")
         return event(i, f"RETRY {job}: timed out, again at once ({fl['timeouts']}/{TIMEOUT_RETRIES})")
-    fl["retries"] = fl.get("retries", 0) + 1   # a limit wait counts too: a limit that never lifts ends at a human
-    if fl["retries"] > 6:
+    lost = login_lost(fl["id"])
+    if lost:   # nobody's fault and no try is spent: told once, then tried every 5 min until the human has signed in
+        if not fl.get("login_note"):
+            notify(fl["id"], "login", f"Claude is signed out on this host, {fl['id']} waits. Sign in (claude auth login); it goes on by itself.")
+            event(fl["id"], f"HOLD signed out: {lost[:120]}")
+        fl["login_note"] = True
+    else:
+        fl.pop("login_note", None)
+        fl["retries"] = fl.get("retries", 0) + 1   # a limit wait counts too: a limit that never lifts ends at a human
+    if fl.get("retries", 0) > 6:
         return escalate(fl, f"{job} keeps failing ({reason}); retried 6 times")
     fl["jobs"][job] = "pending"
-    fl["not_before"] = until or time.time() + {1: 60, 2: 300}.get(fl["retries"], 900)
+    fl["not_before"] = until or time.time() + (int(cfg.get("LOGIN_RETRY", "300")) if lost else {1: 60, 2: 300}.get(fl["retries"], 900))
     if job == "exec":
         fl["adopt"] = False
         setfield(fl["id"], "Round", str(max(0, int(field(fl["id"], "Round") or 1) - 1)))
@@ -1389,7 +1450,7 @@ def finished(fl, job):
             fl["timers"] = (fl.get("timers") or [])[-60:] + [e]
         if isinstance(r, dict) and "error" not in r:
             fl.pop("timeouts", None)   # a reply came: the timeout streak ends
-            fl.pop("limit_parks", None)
+            fl.pop("limit_parks", None); fl.pop("login_note", None)
         return r
     return None
 
@@ -2676,6 +2737,10 @@ def run():
                 announce_limit(fls)
         except Exception as e:
             crashed("limit", None, e)
+        try:
+            settle()
+        except Exception as e:
+            crashed("notices", None, e)
         try:
             track_queue(qnow)
             autoscale(qnow)

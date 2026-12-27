@@ -10,6 +10,8 @@ O = os.environ["STUB_ORCH"]
 a = sys.argv; role = re.search(r"\.([a-z_]+)\.prompt\.md", a[a.index("--append-system-prompt-file") + 1]).group(1)
 i = re.search(r"(T-\d+)\.", os.path.basename(a[a.index("--append-system-prompt-file") + 1])).group(1)
 msg = json.load(sys.stdin)
+if os.path.exists(O + "/signed_out"):
+    print(json.dumps({"is_error": True, "api_error_status": None, "result": "Failed to authenticate: this login reached its time limit"})); sys.exit(1)
 open(O + "/calls", "a").write(f"{i} {role}\n")
 plan = json.load(open(O + "/plan.json")).get(i, {})
 sh = lambda *c: subprocess.run(c, capture_output=True, text=True)
@@ -266,6 +268,36 @@ class Belt(unittest.TestCase):
         time.sleep(4); t = self.told(); self.assertIn("cost $2.00", t); self.assertIn("reminder", t)
         self.assertIn("$   2.00", self.cv("cost").stdout)
         self.cv("resume", "T-13"); self.assertEqual(self.wait("T-13", ("ready",)), "ready")
+
+    def test_a_settled_message_is_taken_back(self):
+        with open(self.o + "/config.env", "a") as f:
+            f.write("NOTIFY_SETTLED=1\nNOTIFY_CMD='[ $BELT_KIND = settled ] && [ ! -e tasks/up ] && exit 1; echo $BELT_TASK $BELT_KIND >> tasks/told'\n")
+        self.task("T-14"); self.cv("add", "T-14"); self.run_belt()
+        self.assertEqual(self.wait("T-14", ("ready", "escalated")), "ready")
+        time.sleep(4); t = self.told(); self.assertIn("T-14 ready", t); self.assertNotIn("settled", t)
+        self.cv("cancel", "T-14"); time.sleep(4)
+        self.assertNotIn("settled", self.told()); self.assertIn("T-14", open(self.o + "/tasks/notify.open.json").read(), "a failed one is kept")
+        open(self.o + "/tasks/up", "w").close()
+        end = time.time() + 75
+        while time.time() < end and "settled" not in self.told():
+            time.sleep(1)
+        time.sleep(3); self.assertEqual(self.told().count("T-14 settled"), 1)
+        self.assertEqual(json.load(open(self.o + "/tasks/notify.open.json")), {})
+
+    def test_signed_out_is_told_once_and_goes_on_by_itself(self):
+        with open(self.o + "/config.env", "a") as f:
+            f.write("LOGIN_RETRY=1\nNOTIFY_SETTLED=1\n")
+        open(self.o + "/signed_out", "w").close()
+        self.task("T-16"); self.cv("add", "T-16"); self.run_belt()
+        end = time.time() + 60
+        while time.time() < end and open(self.o + "/journal.md").read().count("exec failed, auto-retry") < 8:
+            time.sleep(0.5)
+        self.assertGreaterEqual(open(self.o + "/journal.md").read().count("exec failed, auto-retry"), 8, "more tries than a failing job has")
+        t = self.told(); self.assertEqual((t.count("signed out"), t.count("login\n"), t.count("settled")), (1, 1, 0))
+        self.assertEqual(self.flow("T-16")["stage"], "exec"); self.assertFalse(self.flow("T-16").get("retries"))
+        os.remove(self.o + "/signed_out")
+        self.assertEqual(self.wait("T-16", ("ready", "escalated")), "ready"); time.sleep(3)
+        self.assertNotIn("login_note", self.flow("T-16")); self.assertIn("settled", self.told())
 
     def test_the_hours_of_a_usage_limit_are_not_a_stuck_task(self):
         with open(self.o + "/config.env", "a") as f:
